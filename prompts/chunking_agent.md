@@ -42,6 +42,8 @@ Divide the cleaned text into "Logical Units". Each Logical Unit must be a self-c
 - `argument`: A legal submission, ground of challenge, or point of law
 - `citation_block`: Primarily a list of case citations with minimal argument
 - `mixed`: A combination of argument and citation
+- `factual_bakground`: Purely factual narrative, list of dates, or background context without legal claims.
+- `prayer`: The relief sought by the petitioner at the end of the document.
 
 ---
 

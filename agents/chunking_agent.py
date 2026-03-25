@@ -33,7 +33,7 @@ from state import LogicalUnit, PetitionState
 class _ChunkUnit(BaseModel):
     """One logical unit as returned by the LLM."""
     content: str
-    unit_type: Literal["argument", "citation_block", "mixed"]
+    unit_type: Literal["argument", "citation_block", "mixed", "factual_background", "prayer"]
     sequence: int
 
 

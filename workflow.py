@@ -64,6 +64,7 @@ def pdf_parser_node(state: PetitionState) -> dict:
 def _dispatch_to_analyze(state: PetitionState) -> list[Send]:
     """
     Conditional edge function. Called after chunking_agent completes.
+    Only sends legal arguments for analysis. Bypasses facts and prayers.
 
     Returns a list of Send() objects — one per logical unit.
     LangGraph runs all of these in parallel.
@@ -72,11 +73,15 @@ def _dispatch_to_analyze(state: PetitionState) -> list[Send]:
     that tells analyze_unit which specific unit to process.
     """
     units = state["logical_units"]
-    print(f"\n🔀 Fanning out to {len(units)} parallel analysis branches...")
-    return [
-        Send("analyze_unit", {"current_unit": unit})
-        for unit in units
-    ]
+    sends = []
+    analyze_types = {"argument", "citation_block", "mixed"}
+    for unit in units:
+        if unit["unit_type"] in analyze_types:
+            sends.append(Send("analyze_unit", {"current_unit": unit}))
+        else:
+            print(f"   Skipping unit {unit['sequence']} Type: {unit['unit_type']} - No legal analysis needed.")
+    print(f"\n🔀 Fanning out to {len(sends)} parallel analysis branches...")
+    return sends
 
 
 # ── Graph assembly ────────────────────────────────────────────────────────────

@@ -27,7 +27,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from config import get_llm
 from state import JudgmentResult, PetitionState
 
-GRADE_ICONS = {"RED": "🔴", "YELLOW": "🟡", "GREEN": "🟢"}
+GRADE_ICONS = {"RED": "🔴", "YELLOW": "🟡", "GREEN": "🟢", "UNGRADED": "⚪"}
 
 
 # ── Prompt loader ─────────────────────────────────────────────────────────────
@@ -44,13 +44,15 @@ def _compute_stats(results: list[JudgmentResult]) -> dict:
     green  = sum(1 for r in results if r["grade"] == "GREEN")
     yellow = sum(1 for r in results if r["grade"] == "YELLOW")
     red    = sum(1 for r in results if r["grade"] == "RED")
-    score  = round((green * 1.0 + yellow * 0.5) / total * 10, 1) if total else 0.0
+    total_graded = green + yellow + red
+    score  = round((green * 1.0 + yellow * 0.5) / total_graded * 10, 1) if total_graded else 0.0
     return {
         "total": total,
         "green": green,
         "yellow": yellow,
         "red": red,
         "score": score,
+        "total_graded": total_graded
     }
 
 
@@ -106,17 +108,19 @@ def _build_report(
     results: list[JudgmentResult],
     stats: dict,
     exec_summary: str,
+    research_results: list[dict]
 ) -> str:
     """Assemble the full Markdown report string."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     pdf_name = Path(pdf_path).name
+    tg = stats['total_graded'] if stats['total_graded'] > 0 else 1
 
     lines = [
         "# Legal Petition Analysis Report",
         "",
         f"**Source file:** `{pdf_name}`  ",
         f"**Analysed on:** {now}  ",
-        f"**Total logical units:** {stats['total']}",
+        f"**Total logical units:** {stats['total']} ({stats['total_graded']} evaluated)",
         "",
         "---",
         "",
@@ -130,9 +134,9 @@ def _build_report(
         "",
         f"| Grade | Count | Percentage |",
         f"|-------|-------|------------|",
-        f"| 🟢 Green  (Legally Sound)       | {stats['green']}  | {stats['green']/stats['total']*100:.0f}% |",
-        f"| 🟡 Yellow (Unverified/Unclear)  | {stats['yellow']} | {stats['yellow']/stats['total']*100:.0f}% |",
-        f"| 🔴 Red    (Incorrect/Unsupported)| {stats['red']}   | {stats['red']/stats['total']*100:.0f}% |",
+        f"| 🟢 Green  (Legally Sound)       | {stats['green']}  | {stats['green']/tg*100:.0f}% |",
+        f"| 🟡 Yellow (Unverified/Unclear)  | {stats['yellow']} | {stats['yellow']/tg*100:.0f}% |",
+        f"| 🔴 Red    (Incorrect/Unsupported)| {stats['red']}   | {stats['red']/tg*100:.0f}% |",
         "",
         f"### Reliability Score: **{stats['score']} / 10**",
         "",
@@ -167,12 +171,57 @@ def _build_report(
             f"**Grade:** {icon} {r['grade']}",
             "",
             f"**Preview:** *{r['content_preview']}...*",
-            "",
-            f"**Rationale:** {r['rationale']}",
-            "",
-            "---",
-            "",
+            ""
         ]
+        if r["grade"] != "UNGRADED":
+             lines += [f"**Rationale:** {r['rationale']}", ""]
+        lines += ["---", ""]
+    # Annexure Generation
+    lines += [
+    "## Annexure: Research & Extraction Log",
+    "",
+    "> This section details the exact search parameters and citations extracted by the AI to arrive at the conclusions above.",
+    ""
+    ]
+    for res in sorted(research_results, key=lambda x: int(x["unit_id"].split("_")[1])):
+        lines += [f"### {res['unit_id']}"]
+        lines += ["**Citations Extracted:**"]
+        if res.get("citations_found"):
+            for cite in res["citations_found"]:
+                 lines.append(f"- {cite}")
+        else:
+            lines.append("- *None identified*")
+
+        lines += ["", "**Search Queries Executed:**"]
+        if res.get("search_queries_used"):
+            for query in res["search_queries_used"]:
+                 lines.append(f"- `{query}`")
+        else:
+            lines.append("- *No search executed*")
+        lines += [""]
+
+    return "\n".join(lines)
+def report_agent_node(state: dict) -> dict:
+    print("\n📊 All units analysed. Generating final report...")
+
+    # MERGE LOGIC: Combine graded units and bypassed factual units
+    judged_map = {r["sequence"]: r for r in state["judgment_results"]}
+    merged_results = []
+
+    for unit in state["logical_units"]:
+        if unit["sequence"] in judged_map:
+            merged_results.append(judged_map[unit["sequence"]])
+        else:
+            merged_results.append({
+                "unit_id": unit["id"],
+                "sequence": unit["sequence"],
+                "grade": "UNGRADED",
+                "rationale": "Bypassed.",
+                "short_summary": f"[{unit['unit_type'].upper()}]",
+                "content_preview": unit["content"][:150].replace("\n", " "),
+            })
+    stats = _compute_stats(merged_results)
+    exec_summary = _generate_exec_summary(merged_results, stats)
 
     # Disclaimer
     lines += [
@@ -199,19 +248,32 @@ def report_agent_node(state: PetitionState) -> dict:
     print("\n📊 All units analysed. Generating final report...")
 
     # Sort back into document order (parallel execution may have shuffled them)
-    sorted_results = sorted(state["judgment_results"], key=lambda r: r["sequence"])
+    judged_map = {r["sequence"]: r for r in state["judgment_results"]}
+    merged_results = []
 
-    stats = _compute_stats(sorted_results)
+    for unit in state["logical_units"]:
+        if unit["sequence"] in judged_map:
+            merged_results.append(judged_map[unit["sequence"]])
+        else:
+            merged_results.append({
+                "unit_id": unit["id"],
+                "sequence": unit["sequence"],
+                "grade": "UNGRADED",
+                "rationale": "Bypassed.",
+                "short_summary": f"[{unit['unit_type'].upper()}]",
+                "content_preview": unit["content"][:150].replace("\n", " "),
+            })
+    stats = _compute_stats(merged_results)
+    exec_summary = _generate_exec_summary(merged_results, stats)
     print(f"   Score: {stats['score']}/10  |  "
           f"🟢 {stats['green']}  🟡 {stats['yellow']}  🔴 {stats['red']}")
 
-    exec_summary = _generate_exec_summary(sorted_results, stats)
-
     report = _build_report(
         pdf_path=state["pdf_path"],
-        results=sorted_results,
+        results=merged_results,
         stats=stats,
         exec_summary=exec_summary,
+        research_results=state.get("research_results", [])
     )
 
     # ── Print to terminal ─────────────────────────────────────────────────────
